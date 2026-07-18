@@ -1,0 +1,287 @@
+const dataCache = {};
+const MIN_YEAR = 2000;
+const MAX_YEAR = new Date().getFullYear();
+let currentSelectedYear = MAX_YEAR;
+
+document.addEventListener('DOMContentLoaded', () => {
+  const savedUsername = localStorage.getItem('githubStatsUsername');
+  if (savedUsername) {
+    document.getElementById('username').value = savedUsername;
+  }
+
+  updateYearUI();
+
+  // Arrow button click handlers
+  document.getElementById('prevYear').addEventListener('click', () => {
+    if (currentSelectedYear > MIN_YEAR) {
+      currentSelectedYear--;
+      updateYearUI();
+      fetchData();
+    }
+  });
+
+  document.getElementById('nextYear').addEventListener('click', () => {
+    if (currentSelectedYear < MAX_YEAR) {
+      currentSelectedYear++;
+      updateYearUI();
+      fetchData();
+    }
+  });
+
+  document.getElementById('fetchBtn').addEventListener('click', fetchData);
+
+  // Keyboard navigation
+  document.addEventListener('keydown', (e) => {
+    // Ignore arrow keys while the user is typing in the input
+    if (document.activeElement.tagName === 'INPUT') return;
+
+    if (e.key === 'ArrowLeft') {
+      if (currentSelectedYear > MIN_YEAR) {
+        currentSelectedYear--;
+        updateYearUI();
+        fetchData();
+      }
+    } else if (e.key === 'ArrowRight') {
+      if (currentSelectedYear < MAX_YEAR) {
+        currentSelectedYear++;
+        updateYearUI();
+        fetchData();
+      }
+    }
+  });
+
+  fetchData();
+});
+
+function updateYearUI() {
+  document.getElementById('yearDisplay').textContent = currentSelectedYear;
+  document.getElementById('prevYear').disabled = currentSelectedYear <= MIN_YEAR;
+  document.getElementById('nextYear').disabled = currentSelectedYear >= MAX_YEAR;
+}
+
+function getLocalizedWeekdayNames() {
+  const formatter = new Intl.DateTimeFormat(navigator.language, { weekday: 'long' });
+  // 2023-01-01 (UTC) is a Sunday, so offset i lines up with getDay() (0 = Sunday ... 6 = Saturday)
+  return Array.from({ length: 7 }, (_, i) => {
+    const name = formatter.format(new Date(Date.UTC(2023, 0, 1 + i)));
+    return name.charAt(0).toUpperCase() + name.slice(1);
+  });
+}
+
+function getLocalTodayString() {
+  const today = new Date();
+  const year = today.getFullYear();
+  const month = String(today.getMonth() + 1).padStart(2, '0');
+  const day = String(today.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function setStatus(message, color) {
+  const statusEl = document.getElementById('statusMessage');
+  statusEl.textContent = message;
+  statusEl.style.color = color || '#8b949e';
+  statusEl.style.display = message ? 'block' : 'none';
+}
+
+async function fetchData() {
+  const username = document.getElementById('username').value.trim();
+  if (!username) return;
+
+  localStorage.setItem('githubStatsUsername', username);
+
+  const from = `${currentSelectedYear}-01-01T00:00:00Z`;
+  const to = `${currentSelectedYear}-12-31T23:59:59Z`;
+  const cacheKey = `${username}-${currentSelectedYear}`;
+
+  if (dataCache[cacheKey]) {
+    setStatus('');
+    processAndRenderData(dataCache[cacheKey]);
+    return;
+  }
+
+  setStatus('Loading...');
+
+  try {
+    const res = await fetch(`/api/stats?username=${username}&from=${from}&to=${to}`);
+    const data = await res.json();
+
+    if (!res.ok) throw new Error(data.error || 'API Error');
+
+    dataCache[cacheKey] = data;
+    setStatus('');
+    processAndRenderData(data);
+  } catch (err) {
+    setStatus(`Error: ${err.message}`, '#f85149');
+  }
+}
+
+function processAndRenderData(data) {
+  const calendar = data.contributionCalendar;
+  let allDays = [];
+
+  calendar.weeks.forEach(week => {
+    week.contributionDays.forEach(day => {
+      allDays.push(day);
+    });
+  });
+
+  const todayStr = getLocalTodayString();
+  const pastAndCurrentDays = allDays.filter(day => day.date <= todayStr);
+
+  // --- Core metrics ---
+  const totalDays = pastAndCurrentDays.length;
+  const daysWithCommits = pastAndCurrentDays.filter(d => d.contributionCount > 0).length;
+  const daysWithoutCommits = totalDays - daysWithCommits;
+  const avg = totalDays > 0 ? (calendar.totalContributions / totalDays).toFixed(2) : 0;
+  const ratio = totalDays === 0 ? 0 : Math.round((daysWithCommits / totalDays) * 100);
+
+  document.getElementById('totalCommits').textContent = calendar.totalContributions;
+  document.getElementById('avgCommits').textContent = avg;
+  document.getElementById('daysRatio').textContent = `${ratio}%`;
+  document.getElementById('daysRatioText').textContent = `${daysWithCommits} active days / ${daysWithoutCommits} inactive days`;
+
+  // --- Top repositories ---
+  const reposList = document.getElementById('topRepos');
+  reposList.innerHTML = '';
+  if (data.commitContributionsByRepository.length === 0) {
+    reposList.innerHTML = '<li style="color: #8b949e; padding: 4px 0;">No data for this year</li>';
+  } else {
+    data.commitContributionsByRepository.forEach(repoData => {
+      const li = document.createElement('li');
+      li.className = 'repo-item';
+
+      const nameSpan = document.createElement('span');
+      nameSpan.className = 'repo-name';
+      nameSpan.textContent = repoData.repository.name;
+      nameSpan.title = repoData.repository.name;
+
+      const badgeSpan = document.createElement('span');
+      badgeSpan.className = 'repo-badge';
+      badgeSpan.textContent = repoData.contributions.totalCount;
+
+      li.appendChild(nameSpan);
+      li.appendChild(badgeSpan);
+      reposList.appendChild(li);
+    });
+  }
+
+  // --- Charts ---
+  const monthStats = {};
+  allDays.forEach(day => {
+    const month = day.date.substring(0, 7);
+    monthStats[month] = (monthStats[month] || 0) + day.contributionCount;
+  });
+
+  const barData = [{
+    x: Object.keys(monthStats),
+    y: Object.values(monthStats),
+    type: 'bar',
+    marker: { color: '#2ea043' }
+  }];
+
+  const daysOfWeek = getLocalizedWeekdayNames();
+  const weekOrder = [1, 2, 3, 4, 5, 6, 0];
+
+  const boxData = weekOrder.map(dayIndex => {
+    const countsForThisDay = pastAndCurrentDays
+      .filter(d => new Date(d.date).getDay() === dayIndex && d.contributionCount > 0)
+      .map(d => d.contributionCount);
+
+    return {
+      y: countsForThisDay,
+      type: 'box',
+      name: daysOfWeek[dayIndex],
+      marker: { color: '#58a6ff' },
+      boxpoints: 'outliers'
+    };
+  });
+
+  const dates = allDays.map(d => d.date);
+  const totalByDate = {};
+  allDays.forEach(d => { totalByDate[d.date] = d.contributionCount; });
+
+  const topRepoColors = ['#2ea043', '#58a6ff', '#d29922', '#db6d28', '#a371f7'];
+  const topRepos = data.commitContributionsByRepository;
+
+  const topRepoCountsByDate = topRepos.map(repoData => {
+    const countsByDate = {};
+    repoData.contributions.nodes.forEach(node => {
+      countsByDate[node.occurredAt.substring(0, 10)] = node.commitCount;
+    });
+    return countsByDate;
+  });
+
+  const dailyData = topRepos.map((repoData, i) => ({
+    x: dates,
+    y: dates.map(date => topRepoCountsByDate[i][date] || 0),
+    type: 'bar',
+    name: repoData.repository.name,
+    marker: { color: topRepoColors[i % topRepoColors.length] }
+  }));
+
+  const otherByDate = dates.map(date => {
+    const topSum = topRepoCountsByDate.reduce((sum, countsByDate) => sum + (countsByDate[date] || 0), 0);
+    return Math.max((totalByDate[date] || 0) - topSum, 0);
+  });
+
+  dailyData.push({
+    x: dates,
+    y: otherByDate,
+    type: 'bar',
+    name: 'Other',
+    marker: { color: '#6e7681' }
+  });
+
+  const pieData = [{
+    values: [daysWithCommits, daysWithoutCommits],
+    labels: ['With commits', 'Without commits'],
+    type: 'pie',
+    marker: { colors: ['#2ea043', '#21262d'] },
+    textinfo: 'percent',
+    hoverinfo: 'label+value',
+    hole: 0.4
+  }];
+
+  // Factory — each chart gets its own axis/font/margin objects,
+  // otherwise Plotly mutates shared references (e.g. resolves xaxis.type
+  // to 'date' for timelineChart) and that leaks into the other charts.
+  function getBaseLayout() {
+    return {
+      paper_bgcolor: 'rgba(0,0,0,0)',
+      plot_bgcolor: 'rgba(0,0,0,0)',
+      font: { color: '#c9d1d9' },
+      margin: { t: 40, b: 40, l: 40, r: 20 },
+      xaxis: { gridcolor: '#30363d', linecolor: '#30363d' },
+      yaxis: { gridcolor: '#30363d', linecolor: '#30363d' }
+    };
+  }
+
+  const pieLayout = {
+    ...getBaseLayout(),
+    title: 'Percentage of active days',
+    margin: { t: 40, b: 20, l: 20, r: 20 },
+    showlegend: true,
+    legend: { orientation: 'h', y: -0.1 }
+  };
+
+  const timelineLayout = {
+    ...getBaseLayout(),
+    title: `Commits by day (${currentSelectedYear})`,
+    barmode: 'stack',
+    bargap: 0.15,
+    showlegend: true,
+    legend: { orientation: 'h', y: -0.2 }
+  };
+
+  const boxLayout = {
+    ...getBaseLayout(),
+    title: 'Distribution by weekday (active days only)',
+    showlegend: false
+  };
+  boxLayout.xaxis = { ...boxLayout.xaxis, type: 'category' };
+
+  Plotly.newPlot('timelineChart', dailyData, timelineLayout, {responsive: true});
+  Plotly.newPlot('barChart', barData, { ...getBaseLayout(), title: `Activity by month (${currentSelectedYear})` }, {responsive: true});
+  Plotly.newPlot('boxPlot', boxData, boxLayout, {responsive: true});
+  Plotly.newPlot('pieChart', pieData, pieLayout, {responsive: true});
+}
