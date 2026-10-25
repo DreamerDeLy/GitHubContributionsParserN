@@ -23,6 +23,7 @@ const buildQuery = () => `
   query ($username: String!, $from: DateTime!,$to: DateTime!) {
     user(login: $username) {
       contributionsCollection(from: $from, to:$to) {
+        totalRepositoriesWithContributedCommits
         contributionCalendar {
           totalContributions
           weeks {
@@ -32,7 +33,7 @@ const buildQuery = () => `
             }
           }
         }
-        commitContributionsByRepository(maxRepositories: 5) {
+        commitContributionsByRepository(maxRepositories: 7) {
           repository {
             name
           }
@@ -56,6 +57,10 @@ app.get('/api/stats', async (req, res) => {
     return res.status(400).json({ error: 'Missing required parameters' });
   }
 
+  if (!GITHUB_TOKEN) {
+    return res.status(500).json({ error: 'GITHUB_TOKEN is not configured on the server' });
+  }
+
   try {
     const response = await fetch('https://api.github.com/graphql', {
       method: 'POST',
@@ -71,11 +76,26 @@ app.get('/api/stats', async (req, res) => {
 
     const data = await response.json();
 
-    if (data.errors) {
-      return res.status(400).json({ error: data.errors[0].message });
+    if (!response.ok) {
+      return res.status(502).json({
+        error: data?.message || `GitHub API request failed (HTTP ${response.status})`,
+      });
     }
 
-    res.json(data.data.user.contributionsCollection);
+    if (data?.errors?.length) {
+      return res.status(400).json({ error: data.errors[0]?.message || 'GitHub GraphQL request failed' });
+    }
+
+    if (data?.data?.user === null) {
+      return res.status(404).json({ error: 'GitHub user not found' });
+    }
+
+    const contributions = data?.data?.user?.contributionsCollection;
+    if (!contributions) {
+      return res.status(502).json({ error: 'GitHub API returned an invalid response' });
+    }
+
+    res.json(contributions);
   } catch (error) {
     console.error(error);
     res.status(500).json({ error: 'Internal server error' });

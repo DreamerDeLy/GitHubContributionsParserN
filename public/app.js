@@ -83,6 +83,29 @@ function setStatus(message, color) {
   statusEl.style.display = message ? 'block' : 'none';
 }
 
+function getActivityHighlights(days) {
+  let maxContributions = 0;
+  let longestStreak = 0;
+  let currentStreak = 0;
+  let previousDate = null;
+
+  const sortedDays = [...days].sort((a, b) => a.date.localeCompare(b.date));
+  sortedDays.forEach(day => {
+    maxContributions = Math.max(maxContributions, day.contributionCount);
+    const date = Date.parse(`${day.date}T00:00:00Z`);
+    if (day.contributionCount > 0) {
+      currentStreak = previousDate !== null && date - previousDate === 86400000
+        ? currentStreak + 1 : 1;
+      longestStreak = Math.max(longestStreak, currentStreak);
+    } else {
+      currentStreak = 0;
+    }
+    previousDate = date;
+  });
+
+  return { maxContributions, longestStreak };
+}
+
 async function fetchData() {
   const username = document.getElementById('username').value.trim();
   if (!username) return;
@@ -126,7 +149,9 @@ function processAndRenderData(data) {
   });
 
   const todayStr = getLocalTodayString();
-  const pastAndCurrentDays = allDays.filter(day => day.date <= todayStr);
+  const pastAndCurrentDays = allDays.filter(day =>
+    day.date.startsWith(`${currentSelectedYear}-`) && day.date <= todayStr
+  );
 
   // --- Core metrics ---
   const totalDays = pastAndCurrentDays.length;
@@ -134,17 +159,21 @@ function processAndRenderData(data) {
   const daysWithoutCommits = totalDays - daysWithCommits;
   const avg = totalDays > 0 ? (calendar.totalContributions / totalDays).toFixed(2) : 0;
   const ratio = totalDays === 0 ? 0 : Math.round((daysWithCommits / totalDays) * 100);
+  const { maxContributions, longestStreak } = getActivityHighlights(pastAndCurrentDays);
 
   document.getElementById('totalCommits').textContent = calendar.totalContributions;
   document.getElementById('avgCommits').textContent = avg;
   document.getElementById('daysRatio').textContent = `${ratio}%`;
   document.getElementById('daysRatioText').textContent = `${daysWithCommits} active days / ${daysWithoutCommits} inactive days`;
+  document.getElementById('reposCount').textContent = data.totalRepositoriesWithContributedCommits ?? '—';
+  document.getElementById('maxContributions').textContent = maxContributions;
+  document.getElementById('longestStreak').textContent = longestStreak;
 
   // --- Top repositories ---
   const reposList = document.getElementById('topRepos');
   reposList.innerHTML = '';
   if (data.commitContributionsByRepository.length === 0) {
-    reposList.innerHTML = '<li style="color: #8b949e; padding: 4px 0;">No data for this year</li>';
+    reposList.innerHTML = '<li class="repo-empty">No data for this year</li>';
   } else {
     data.commitContributionsByRepository.forEach(repoData => {
       const li = document.createElement('li');
@@ -200,7 +229,7 @@ function processAndRenderData(data) {
   const totalByDate = {};
   allDays.forEach(d => { totalByDate[d.date] = d.contributionCount; });
 
-  const topRepoColors = ['#2ea043', '#58a6ff', '#d29922', '#db6d28', '#a371f7'];
+  const topRepoColors = ['#2ea043', '#58a6ff', '#d29922', '#db6d28', '#a371f7', '#f778ba', '#39c5cf'];
   const topRepos = data.commitContributionsByRepository;
 
   const topRepoCountsByDate = topRepos.map(repoData => {
