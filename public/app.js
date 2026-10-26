@@ -106,6 +106,97 @@ function getActivityHighlights(days) {
   return { maxContributions, longestStreak };
 }
 
+function buildContributionCalendar(days, year, today = getLocalTodayString()) {
+  const dayMs = 86400000;
+  const firstDay = Date.UTC(year, 0, 1);
+  const nextYear = Date.UTC(year + 1, 0, 1);
+  // Columns are weeks starting on Monday. Use UTC to avoid DST shifts.
+  const offset = (new Date(firstDay).getUTCDay() + 6) % 7;
+  const weekCount = Math.ceil(((nextYear - firstDay) / dayMs + offset) / 7);
+  const values = Array.from({ length: 7 }, () => Array(weekCount).fill(null));
+  const labels = Array.from({ length: 7 }, () => Array(weekCount).fill(''));
+  const dateKeys = Array.from({ length: 7 }, () => Array(weekCount).fill(''));
+  const countsByDate = new Map(days.map(day => [day.date, day.contributionCount]));
+  const dateFormatter = new Intl.DateTimeFormat(navigator.language, {
+    dateStyle: 'full', timeZone: 'UTC',
+  });
+  let maxCount = 0;
+
+  for (let timestamp = firstDay, index = offset; timestamp < nextYear; timestamp += dayMs, index++) {
+    const date = new Date(timestamp);
+    const dateKey = date.toISOString().slice(0, 10);
+    if (dateKey > today) continue;
+    const row = index % 7;
+    const column = Math.floor(index / 7);
+    const count = countsByDate.get(dateKey) ?? 0;
+    values[row][column] = count;
+    labels[row][column] = dateFormatter.format(date);
+    dateKeys[row][column] = dateKey;
+    maxCount = Math.max(maxCount, count);
+  }
+
+  const monthFormatter = new Intl.DateTimeFormat(navigator.language, {
+    month: 'short', timeZone: 'UTC',
+  });
+  const monthTicks = Array.from({ length: 12 }, (_, month) =>
+    Math.floor(((Date.UTC(year, month, 1) - firstDay) / dayMs + offset) / 7)
+  );
+  const monthLabels = Array.from({ length: 12 }, (_, month) =>
+    monthFormatter.format(new Date(Date.UTC(year, month, 1)))
+  );
+  const weekdayFormatter = new Intl.DateTimeFormat(navigator.language, {
+    weekday: 'short', timeZone: 'UTC',
+  });
+  const weekdayLabels = Array.from({ length: 7 }, (_, day) =>
+    weekdayFormatter.format(new Date(Date.UTC(2024, 0, 1 + day)))
+  );
+
+  return { values, labels, dateKeys, weekCount, monthTicks, monthLabels, weekdayLabels, maxCount };
+}
+
+function colorCalendarByRepository(calendar, repos, countsByDate, repoColors) {
+  const leaders = new Map();
+  countsByDate.forEach((counts, repoIndex) => {
+    Object.entries(counts).forEach(([date, commits]) => {
+      // Ties keep the repository appearing first in the shared top-repo order.
+      if (commits > (leaders.get(date)?.commits ?? 0)) {
+        leaders.set(date, { repoIndex, commits });
+      }
+    });
+  });
+
+  const palette = ['#21262d'];
+  const colorIndices = new Map([[palette[0], 0]]);
+  const text = calendar.labels.map(row => [...row]);
+  const values = calendar.values.map((row, rowIndex) => row.map((count, column) => {
+    if (count === null) return null;
+    text[rowIndex][column] += `<br>${count} contributions`;
+    if (count === 0) return 0;
+
+    const leader = leaders.get(calendar.dateKeys[rowIndex][column]);
+    const color = leader ? repoColors[leader.repoIndex % repoColors.length] : '#6e7681';
+    text[rowIndex][column] += leader
+      ? `<br>${repos[leader.repoIndex].repository.name}: ${leader.commits} commits`
+      : '<br>Other contributions';
+    const strength = 0.35 + 0.65 * count / (calendar.maxCount || 1);
+    const background = [33, 38, 45];
+    const channels = color.slice(1).match(/../g).map(channel => parseInt(channel, 16));
+    const shade = '#' + channels.map((channel, index) =>
+      Math.round(background[index] + (channel - background[index]) * strength).toString(16).padStart(2, '0')
+    ).join('');
+    if (!colorIndices.has(shade)) {
+      colorIndices.set(shade, palette.length);
+      palette.push(shade);
+    }
+    return colorIndices.get(shade);
+  }));
+
+  // Each integer indexes an exact RGB shade; real contribution counts stay in the tooltip.
+  const colorscale = palette.length === 1 ? [[0, palette[0]], [1, palette[0]]]
+    : palette.map((color, index) => [index / (palette.length - 1), color]);
+  return { values, text, colorscale, maxColor: Math.max(palette.length - 1, 1) };
+}
+
 async function fetchData() {
   const username = document.getElementById('username').value.trim();
   if (!username) return;
@@ -235,7 +326,8 @@ function processAndRenderData(data) {
   const topRepoCountsByDate = topRepos.map(repoData => {
     const countsByDate = {};
     repoData.contributions.nodes.forEach(node => {
-      countsByDate[node.occurredAt.substring(0, 10)] = node.commitCount;
+      const date = node.occurredAt.substring(0, 10);
+      countsByDate[date] = (countsByDate[date] || 0) + node.commitCount;
     });
     return countsByDate;
   });
@@ -313,4 +405,58 @@ function processAndRenderData(data) {
   Plotly.newPlot('barChart', barData, { ...getBaseLayout(), title: `Activity by month (${currentSelectedYear})` }, {responsive: true});
   Plotly.newPlot('boxPlot', boxData, boxLayout, {responsive: true});
   Plotly.newPlot('pieChart', pieData, pieLayout, {responsive: true});
+
+  const heatmap = buildContributionCalendar(allDays, currentSelectedYear);
+  const coloredCalendar = colorCalendarByRepository(heatmap, topRepos, topRepoCountsByDate, topRepoColors);
+  const calendarLegend = document.getElementById('calendarLegend');
+  calendarLegend.replaceChildren();
+  const legendItems = topRepos.map((repo, index) => ({
+    name: repo.repository.name, color: topRepoColors[index % topRepoColors.length],
+  }));
+  legendItems.push({ name: 'Other contributions', color: '#6e7681' }, { name: 'No contributions', color: '#21262d' });
+  legendItems.forEach(({ name, color }) => {
+    const item = document.createElement('span');
+    item.className = 'calendar-legend-item';
+    const key = document.createElement('span');
+    key.className = 'calendar-key';
+    key.style.background = color;
+    key.setAttribute('aria-hidden', 'true');
+    const label = document.createElement('span');
+    label.textContent = name;
+    item.appendChild(key);
+    item.appendChild(label);
+    calendarLegend.appendChild(item);
+  });
+  Plotly.newPlot('calendarChart', [{
+    type: 'heatmap',
+    x: Array.from({ length: heatmap.weekCount }, (_, week) => week),
+    y: [0, 1, 2, 3, 4, 5, 6],
+    z: coloredCalendar.values,
+    text: coloredCalendar.text,
+    zmin: 0,
+    zmax: coloredCalendar.maxColor,
+    colorscale: coloredCalendar.colorscale,
+    zsmooth: false,
+    xgap: 3,
+    ygap: 3,
+    showscale: false,
+    hoverongaps: false,
+    hovertemplate: '%{text}<extra></extra>',
+  }], {
+    ...getBaseLayout(),
+    title: `Contribution calendar (${currentSelectedYear})`,
+    margin: { t: 64, b: 8, l: 48, r: 12 },
+    xaxis: {
+      side: 'top',
+      tickmode: 'array', tickvals: heatmap.monthTicks, ticktext: heatmap.monthLabels,
+      range: [-0.5, heatmap.weekCount - 0.5],
+      showgrid: false, zeroline: false, fixedrange: true,
+    },
+    yaxis: {
+      tickmode: 'array', tickvals: [0, 2, 4],
+      ticktext: [heatmap.weekdayLabels[0], heatmap.weekdayLabels[2], heatmap.weekdayLabels[4]],
+      range: [6.5, -0.5],
+      showgrid: false, zeroline: false, fixedrange: true,
+    },
+  }, { responsive: true, displayModeBar: false });
 }

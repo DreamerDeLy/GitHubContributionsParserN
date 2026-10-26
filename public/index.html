@@ -184,6 +184,29 @@
       min-height: 400px;
     }
 
+    .calendar-card {
+      margin-top: 20px;
+      padding: 10px;
+      background: var(--card-bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+    }
+    .calendar-scroll { overflow-x: auto; }
+    #calendarChart { min-width: 760px; height: 260px; }
+    .calendar-note { margin: 8px 0; text-align: center; font-size: 12px; color: #8b949e; }
+    .calendar-legend {
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px 16px;
+      margin-top: 8px;
+      font-size: 12px;
+      color: #8b949e;
+    }
+    .calendar-legend-item { display: inline-flex; align-items: center; gap: 5px; overflow-wrap: anywhere; }
+    .calendar-key { width: 12px; height: 12px; border-radius: 2px; flex-shrink: 0; }
+
     #statusMessage { color: #f85149; margin-bottom: 20px; font-weight: 500; display: none; }
   </style>
 </head>
@@ -250,6 +273,14 @@
       <div class="chart-container" id="boxPlot"></div>
       <div class="chart-container" id="pieChart"></div>
     </div>
+
+    <section class="calendar-card" aria-label="Contribution calendar">
+      <div class="calendar-scroll" tabindex="0" role="region" aria-label="Contribution calendar; scroll horizontally to see the full year">
+        <div id="calendarChart" role="img" aria-label="Daily contributions by week; color identifies the leading top-seven repository and brightness indicates contribution count"></div>
+      </div>
+      <p class="calendar-note">Color: leading top-7 repository · Brightness: total contributions</p>
+      <div class="calendar-legend" id="calendarLegend" aria-label="Repository colors"></div>
+    </section>
   </div>
 
   <script src="app.js"></script>
